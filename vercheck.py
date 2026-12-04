@@ -27,8 +27,8 @@ except ImportError as e:
 # main class that deals with command lines, reports and everything else
 class SCCVersion():
 
-    version = '2.7.5'       ## _VERSIONNUMBER_ - must be updated manually for now, but should ideally be automated in the future
-    build = '20261022'
+    version = '2.7.6'       ## _VERSIONNUMBER_ - must be updated manually for now, but should ideally be automated in the future
+    build = '20261204'
 
     # static product list (taken from RMT and other sources)
     # rmt-cli products list --name "SUSE Linux Enterprise Server" --all
@@ -161,6 +161,26 @@ class SCCVersion():
             return text
         return ret
 
+    @staticmethod
+    def product_label(product, with_arch=False):
+        # name + version (+ architecture), for entries that may lack those keys
+        # (e.g. the static SUSE Manager 4.x list, whose names already carry the version)
+        label = str(product.get('name', ''))
+        version = str(product.get('version') or '')
+        if version and version not in label:
+            label = label + ' ' + version
+        if with_arch and product.get('architecture'):
+            label = label + ' ' + str(product['architecture'])
+        return label
+
+    def mlm_versions_for(self, product_id):
+        # Multi-Linux Manager 5.x versions that run on this base product, if any
+        product = self.product_list.get(product_id)
+        if product is None:
+            return []
+        identifier = str(product.get('identifier', '')).upper()
+        return [version for version, mlm in self.mlm_base_list.items() if identifier.startswith(mlm['base'].upper() + '/')]
+
     def fetch_product_list():
         print(f'-- Downloading product list from SCC...')
 
@@ -220,7 +240,7 @@ class SCCVersion():
                 plist={}
                 for p in return_data['data']:
                     #'name': 'SUSE Manager Server', 'identifier': 'SUSE-Manager-Server/4.0/x86_64', 'type': 'base', 'free': False, 'architecture': 'x86_64', 'version': '4.0'}
-                    plist[p['id']] = {'id':p['id'], 'name':p['name'],'identifier':p['identifier'], 'type':p['type'], 'free':p['free'], 'architecture':p['architecture'], 'version':p['version']}
+                    plist[p['id']] = {'id':p['id'], 'name':p['name'],'identifier':p['identifier'], 'type':p['type'], 'free':p['free'], 'architecture':p['architecture'], 'version':p.get('version', '')}
                 return plist
         return {}
 
@@ -354,7 +374,7 @@ class SCCVersion():
         print('ID' + '\t' + 'Name' +  '\t\t\t\t' + 'Architecture')
         print('----------------------------------------------------------------')
         for p in self.product_list.items():
-            print(str(p[1]['id']) + '\t' + str(p[1]['name'])+ ' ' + str(p[1]['version']) + ' ' + str(p[1]['architecture']))
+            print(str(p[1]['id']) + '\t' + SCCVersion.product_label(p[1], with_arch=True))
 
         print('total: ' + str(len(self.product_list)) + ' products.')
 
@@ -366,7 +386,10 @@ class SCCVersion():
         for version, mlm in self.mlm_base_list.items():
             bases = [p for p in self.product_list.values() if p['identifier'].upper().startswith(mlm['base'].upper() + '/')]
             for p in sorted(bases, key=lambda x: x['architecture']):
-                print(version + '\t' + mlm['name'] + ' ' + version + ' (' + p['architecture'] + ')\t-p ' + str(p['id']) + ' (' + p['name'] + ' ' + p['version'] + ')')
+                print(version + '\t' + mlm['name'] + ' ' + version + ' (' + p['architecture'] + ')\t-p ' + str(p['id']) + ' (' + SCCVersion.product_label(p) + ')')
+        print('Note: the Multi-Linux Manager 5.x server and proxy run as containers. Packages inside the container')
+        print('images (e.g. spacewalk-config) are not published as RPMs, so they cannot be searched. Packages from')
+        print('the Server/Proxy extension installed on the host (e.g. mgradm) can.')
         return
 
     def usage(self):
@@ -409,7 +432,7 @@ class SCCVersion():
 
         for k, v in self.product_list.items():
             print('searching for package \"glibc\" in product id \"' +
-                  str(k) + '\" (' + v['name'] + ' ' +  v['version'] + ')')
+                  str(k) + '\" (' + SCCVersion.product_label(v) + ')')
             self.threads.insert(instance_nr, PackageSearchEngine(
                 instance_nr, k, package_name, v['name'], '0', self.force_refresh, self.partial_search))
             self.threads[instance_nr].start()
@@ -451,7 +474,7 @@ class SCCVersion():
             plist = self.product_list
 
         print('searching for package \"' + package_name + '\" in product id \"' +
-              str(product_id) + '\" (' + plist[product_id]['name'] + ' ' +  plist[product_id]['version'] + ')')
+              str(product_id) + '\" (' + SCCVersion.product_label(plist[product_id]) + ')')
         self.threads.insert(0, PackageSearchEngine(
             0, product_id, package_name, plist[product_id]['name'], '0', self.force_refresh, self.partial_search))
         self.threads[0].start()
@@ -464,6 +487,20 @@ class SCCVersion():
 
         # when searching several products, short answers are prefixed with the product ID
         short_prefix = str(product_id) + ': ' if show_id else ''
+
+        if len(refined_data['results']) == 0:
+            if self.short_response:
+                print(short_prefix + 'none')
+            else:
+                print('could not find any version for package ' + package_name + ' on product ID ' + str(product_id) +
+                      ' (' + SCCVersion.product_label(plist[product_id]) + ')')
+                mlm_versions = self.mlm_versions_for(product_id)
+                if len(mlm_versions) > 0:
+                    print('note: this is the base product for Multi-Linux Manager ' + ', '.join(mlm_versions) +
+                          ', whose server and proxy run as containers.')
+                    print('Packages inside the container images are not published as RPMs, so they cannot be searched here.')
+                    print('Packages from the Server/Proxy extension installed on the host (e.g. mgradm) can.')
+            return
 
         try:
             if self.short_response:
@@ -1128,7 +1165,7 @@ def main():
             exit(4)
         if sv.verbose:
             plist = plists[pid]
-            pname = plist[pid]['name'] + ' ' + plist[pid]['version'] + ' ' + plist[pid]['architecture']
+            pname = SCCVersion.product_label(plist[pid], with_arch=True)
             print('Using product ID ' + str(pid) +
                   ' (' + pname + ')')
 
